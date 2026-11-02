@@ -2204,7 +2204,21 @@ async function postEmLotes_(action, arr, tam){
   }
   return ok;
 }
+// uma importação de cada vez: cada import puxa a base do Sheets e depois regrava a série inteira de cada produto.
+// Se a segunda começa enquanto a primeira ainda está gravando, ela puxa a base sem os dias da primeira e grava por
+// cima — foi assim que sumiram produtos inteiros de 23–26/10 e 30/10 (arquivos importados um atrás do outro)
+let importandoBuyGoods_ = false;
 async function processBuyGoodsImport(arquivos){
+  if(importandoBuyGoods_){
+    alert('Ainda estou gravando a importação anterior no Google Sheets — espere aparecer "Sincronizado ✓" e importe de novo.\n\nDica: dá pra selecionar vários relatórios de uma vez no mesmo import.');
+    return;
+  }
+  importandoBuyGoods_ = true;
+  try { return await importarBuyGoods_.apply(this, arguments); }
+  finally { importandoBuyGoods_ = false; }
+}
+
+async function importarBuyGoods_(arquivos){
   if(!Array.isArray(arquivos)) arquivos = [{wb: arguments[0], filename: arguments[1]}];
   arquivos = arquivos.slice().sort((a,b) => String(a.filename).localeCompare(String(b.filename)));
   // a importação regrava no Sheets a série inteira de cada produto/afiliado/conta a partir do que está
