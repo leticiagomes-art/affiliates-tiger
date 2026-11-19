@@ -327,6 +327,10 @@
       Importar relatório BuyGoods
       <input type="file" id="buyGoodsImportFile" accept=".xlsx,.xls,.csv" multiple>
     </span>
+    <span class="file-input-btn btn-navy" style="padding:8px 14px; border-radius:5px; font-weight:700; font-size:12.5px; color:#fff;" title="export.csv da Digistore (Vendas). Soma em Vendas por dia junto com a BuyGoods; reimportar o mesmo período não duplica.">
+      Importar Digistore
+      <input type="file" id="digistoreImportFile" accept=".csv">
+    </span>
     <button class="btn-orange" id="addAffiliateBtn">+ Inserir afiliado</button>
   </div>
 
@@ -439,7 +443,7 @@
 
 <div id="viewVendasDia" style="display:none">
   <h2 class="section-title"><span class="bar"></span>Vendas por dia</h2>
-  <div class="alert blue">Alimentada pelo mesmo relatório da BuyGoods que você já importa na aba <b>Geral</b> (botão "Importar relatório BuyGoods") — não precisa importar de novo aqui, os dois usam o mesmo arquivo. Esta visão soma as vendas de <b>todos os afiliados</b> por produto, dia a dia — conta só o <b>pedido frontal</b> (upsell, downsell e frete não entram na contagem, só somam no bruto/líquido). <span id="vendasDiaInfo"></span></div>
+  <div class="alert blue">Alimentada pelo mesmo relatório da BuyGoods que você já importa na aba <b>Geral</b> (botão "Importar relatório BuyGoods") — não precisa importar de novo aqui, os dois usam o mesmo arquivo. As vendas da <b>Digistore</b> entram pelo botão "Importar Digistore" (export.csv) e aparecem como linhas "· Digistore", somadas no TOTAL do dia junto com a BuyGoods. Esta visão soma as vendas de <b>todos os afiliados</b> por produto, dia a dia — conta só o <b>pedido frontal</b> (upsell, downsell e frete não entram na contagem, só somam no bruto/líquido). <span id="vendasDiaInfo"></span></div>
   <div class="kpi-row" id="vendasDiaKpis"></div>
   <div class="period-tabs" id="vendasDiaTabs">
     <button class="active" data-periodo="dia">Por dia (últimos 14)</button>
@@ -2335,7 +2339,7 @@ async function importarBuyGoods_(arquivos){
   // já tem bem mais vendas no painel do que o arquivo traz, pergunta antes de apagar e regravar o dia
   const suspeitos = Array.from(diasDonos).map(dia => {
     const novo = Object.values(porProdutoDia).reduce((s, x) => s + (x[dia] || 0), 0);
-    const antes = Object.values(vendasPorProdutoDia).reduce((s, x) => s + (x[dia] || 0), 0);
+    const antes = Object.keys(vendasPorProdutoDia).filter(p => !isDigi_(p)).reduce((s, p) => s + (vendasPorProdutoDia[p][dia] || 0), 0);
     return {dia, novo, antes};
   }).filter(x => x.antes >= 30 && x.novo < x.antes * 0.4);
   if(suspeitos.length && !confirm('Atenção: parece arquivo incompleto.\n\n' + suspeitos.map(x => `${x.dia}: o arquivo tem ${x.novo} vendas, mas o painel já tem ${x.antes} nesse dia.`).join('\n') +
@@ -2347,8 +2351,9 @@ async function importarBuyGoods_(arquivos){
   // zera os dias de relatório em todo mundo (pra não sobrar pedaço de import antigo nesse dia)
   const afetados = new Set(), produtosZerados = new Set(), produtosValorZerados = new Set(), canaisZerados = new Set();
   diasDonos.forEach(dia => {
-    Object.keys(vendasPorProdutoDia).forEach(p => { if(dia in vendasPorProdutoDia[p]){ delete vendasPorProdutoDia[p][dia]; produtosZerados.add(p); } });
-    Object.keys(vendasValorPorProdutoDia).forEach(p => { if(dia in vendasValorPorProdutoDia[p]){ delete vendasValorPorProdutoDia[p][dia]; produtosValorZerados.add(p); } });
+    // linhas "· Digistore" vêm do export da Digistore, não do relatório BuyGoods — não zera
+    Object.keys(vendasPorProdutoDia).forEach(p => { if(!isDigi_(p) && dia in vendasPorProdutoDia[p]){ delete vendasPorProdutoDia[p][dia]; produtosZerados.add(p); } });
+    Object.keys(vendasValorPorProdutoDia).forEach(p => { if(!isDigi_(p) && dia in vendasValorPorProdutoDia[p]){ delete vendasValorPorProdutoDia[p][dia]; produtosValorZerados.add(p); } });
     // Sales Bound não vem da BuyGoods (o dia a dia dela é lançado à mão do CRM) — não zera
     Object.keys(canaisPorDia).forEach(c => { if(c !== 'welcome_salesbound' && dia in canaisPorDia[c]){ delete canaisPorDia[c][dia]; canaisZerados.add(c); } });
     Object.keys(revenueDaily).forEach(k => { if(dia in revenueDaily[k]){ delete revenueDaily[k][dia]; afetados.add(k); } });
@@ -2480,6 +2485,124 @@ async function importarBuyGoods_(arquivos){
   }
   return {keys: keys.length, dias: diasOrdenados, produtos: produtosTocados.length, afetados: afetados.size};
 }
+
+// ---------- Importar vendas da Digistore (export.csv: ";" , uma linha por pedido, valores ="123.45") ----------
+// Cada produto da Digistore vira uma linha própria em "Vendas por dia" ("BakingSlim · Digistore"), somada no
+// TOTAL junto com a BuyGoods. Fica separada de propósito: o import diário da BuyGoods zera e regrava o dia dos
+// produtos dele, e não pode apagar as vendas da Digistore (e vice-versa). Mesma regra de contagem: só o pedido
+// frontal (MAIN… / código com "FT") conta venda; upsell/downsell só somam no bruto.
+const DIGI_SUF = ' · Digistore';
+function isDigi_(p){ return String(p).endsWith(DIGI_SUF); }
+function lerCsvDigi_(txt){
+  const linhas = [];
+  let campo = '', linha = [], aspas = false;
+  for(let i = 0; i < txt.length; i++){
+    const ch = txt[i];
+    if(aspas){
+      if(ch === '"'){ if(txt[i+1] === '"'){ campo += '"'; i++; } else aspas = false; }
+      else campo += ch;
+    } else if(ch === '"') aspas = true;
+    else if(ch === ';'){ linha.push(campo); campo = ''; }
+    else if(ch === '\n' || ch === '\r'){
+      if(ch === '\r' && txt[i+1] === '\n') i++;
+      linha.push(campo); campo = '';
+      if(linha.some(c => c !== '')) linhas.push(linha);
+      linha = [];
+    } else campo += ch;
+  }
+  if(campo !== '' || linha.length){ linha.push(campo); if(linha.some(c => c !== '')) linhas.push(linha); }
+  return linhas;
+}
+function produtoDigi_(nome, grupo){
+  let base = String(grupo || '').trim();
+  if(!base){
+    const partes = String(nome).split(' - ').map(s => s.trim());
+    base = partes.length >= 3 ? partes[1] : String(nome).replace(/\d.*$/, '').trim();
+  }
+  // usa o mesmo nome do produto da BuyGoods quando existe (ex.: "Booster XT" -> "BoosterXT", "BAKINGSLIM" -> "BakingSlim")
+  const n = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+  const bg = Object.keys(vendasPorProdutoDia).find(p => !isDigi_(p) && n(p) === n(base));
+  return (bg || base) + DIGI_SUF;
+}
+function frontalDigi_(nome){
+  // "MAIN 3 - …" / "BAKINGSLIM06FT0…" = frontal; "UP 1.3 - …", "DOWN 1 - …", "BAKINGSLIM05UP12…", "…DW16…" = upsell/downsell
+  const s = String(nome).trim();
+  return !(/^(up|down|dw)\s?\d|^(up|down)\b/i.test(s) || /\d{2}(UP|DW)\d/i.test(s));
+}
+async function processDigistoreImport(texto, filename){
+  if(importandoBuyGoods_){ alert('Ainda estou gravando a importação anterior no Google Sheets — espere aparecer "Sincronizado ✓" e importe de novo.'); return; }
+  importandoBuyGoods_ = true;
+  try {
+    if(APPS_SCRIPT_URL){
+      showToast('Carregando a base atual do Google Sheets antes de importar...');
+      if(!(await syncFromServer())){ alert('Não consegui carregar a base do Google Sheets agora, então não importei nada.\n\nMotivo: ' + (ultimoErroGet || 'sem resposta')); return; }
+    }
+    const linhas = lerCsvDigi_(texto);
+    if(linhas.length < 2){ alert('Arquivo vazio.'); return; }
+    const h = linhas[0].map(s => s.trim()), col = n => h.indexOf(n);
+    const C = {data: col('Purchase initiated at'), id: col('Order ID'), valor: col('First payment'), status: col('Billing status'),
+      ult: col('Last transaction'), prod: col('Product name'), grupo: col('Product group')};
+    if(C.data < 0 || C.id < 0 || C.valor < 0 || C.prod < 0){ alert('Não parece o export da Digistore (faltam as colunas "Purchase initiated at", "Order ID", "First payment" ou "Product name").'); return; }
+    // só entra a partir do primeiro dia que o painel já tem da BuyGoods (o export traz histórico antigo de outra operação)
+    const diasBG = Object.keys(vendasPorProdutoDia).filter(p => !isDigi_(p)).flatMap(p => Object.keys(vendasPorProdutoDia[p])).sort();
+    const desde = diasBG[0] || '0000';
+    const num = s => parseFloat(String(s || '').replace(/^=/, '').replace(/"/g, '').replace(',', '.')) || 0;
+    const porProd = {}, valor = {}, vistos = new Set();
+    let lidos = 0, fora = 0, minDia = null, maxDia = null;
+    linhas.slice(1).forEach(l => {
+      if(l.length < h.length - 2) return;
+      const m = String(l[C.data]).match(/(\d{2})\/(\d{2})\/(\d{4})/);
+      if(!m) return;
+      const dia = `${m[3]}-${m[1]}-${m[2]}`;
+      if(dia < desde){ fora++; return; }
+      if(C.status >= 0 && /cancel|abort|chargeback/i.test(l[C.status])) return;
+      const k = l[C.id] + '|' + l[C.prod];
+      if(vistos.has(k)) return; vistos.add(k);
+      lidos++;
+      if(!minDia || dia < minDia) minDia = dia;
+      if(!maxDia || dia > maxDia) maxDia = dia;
+      const p = produtoDigi_(l[C.prod], C.grupo >= 0 ? l[C.grupo] : '');
+      if(frontalDigi_(l[C.prod])){ (porProd[p] = porProd[p] || {})[dia] = ((porProd[p] || {})[dia] || 0) + 1; }
+      const v = ((valor[p] = valor[p] || {})[dia] = valor[p][dia] || {gross:0, refund:0, chargeback:0, shipping:0, taxes:0});
+      const g = num(l[C.valor]);
+      v.gross = Math.round((v.gross + g) * 100) / 100;
+      if(C.ult >= 0 && /refund/i.test(l[C.ult])) v.refund = Math.round((v.refund + g) * 100) / 100; // reembolso conta no dia da compra (o export não traz a data do reembolso)
+    });
+    if(!lidos){ alert(`Nenhuma venda da Digistore a partir de ${desde} nesse arquivo.`); return; }
+    // o período do arquivo é dele: zera as linhas Digistore nesses dias e regrava (reimportar não duplica)
+    const tocados = new Set(Object.keys(porProd).concat(Object.keys(valor)));
+    Object.keys(vendasPorProdutoDia).filter(isDigi_).forEach(p => Object.keys(vendasPorProdutoDia[p]).forEach(d => { if(d >= minDia && d <= maxDia){ delete vendasPorProdutoDia[p][d]; tocados.add(p); } }));
+    Object.keys(vendasValorPorProdutoDia).filter(isDigi_).forEach(p => Object.keys(vendasValorPorProdutoDia[p]).forEach(d => { if(d >= minDia && d <= maxDia){ delete vendasValorPorProdutoDia[p][d]; tocados.add(p); } }));
+    Object.keys(porProd).forEach(p => { vendasPorProdutoDia[p] = Object.assign(vendasPorProdutoDia[p] || {}, porProd[p]); });
+    Object.keys(valor).forEach(p => { vendasValorPorProdutoDia[p] = Object.assign(vendasValorPorProdutoDia[p] || {}, valor[p]); });
+    tocados.forEach(p => { if(!vendasPorProdutoDia[p]) vendasPorProdutoDia[p] = {}; if(!vendasValorPorProdutoDia[p]) vendasValorPorProdutoDia[p] = {}; });
+    saveLS(LS_VENDAS_PRODUTO, vendasPorProdutoDia);
+    saveLS(LS_VENDAS_VALOR, vendasValorPorProdutoDia);
+    renderVendasDia();
+    const frontais = Object.values(porProd).reduce((s, x) => s + Object.values(x).reduce((a, b) => a + b, 0), 0);
+    const periodo = minDia === maxDia ? minDia : `${minDia} a ${maxDia}`;
+    showToast(`Digistore importada (${periodo}): ${frontais} vendas frontais, ${lidos} pedidos` + (fora ? ` · ${fora} antigos ignorados` : '') + (APPS_SCRIPT_URL ? ' — sincronizando...' : ''));
+    if(APPS_SCRIPT_URL){
+      const lista = Array.from(tocados);
+      const oks = await Promise.all([
+        postEmLotes_('importVendasProdutoBatch', lista.map(p => ({produto: p, dados_json: JSON.stringify(vendasPorProdutoDia[p] || {})}))),
+        postEmLotes_('importVendasValorBatch', lista.map(p => ({produto: p, dados_json: JSON.stringify(vendasValorPorProdutoDia[p] || {})})))
+      ]);
+      syncStatus = oks.every(Boolean) ? 'ok' : 'erro';
+      showToast(oks.every(Boolean) ? 'Digistore sincronizada no Google Sheets ✓' : 'Digistore salva localmente, mas não sincronizou com o Sheets ainda');
+      renderSyncBadge();
+    }
+    return {lidos, frontais, periodo, produtos: Array.from(tocados)};
+  } finally { importandoBuyGoods_ = false; }
+}
+document.getElementById('digistoreImportFile').addEventListener('change', (ev) => {
+  const file = (ev.target.files || [])[0];
+  if(!file) return;
+  ev.target.value = '';
+  const reader = new FileReader();
+  reader.onload = e => processDigistoreImport(e.target.result, file.name);
+  reader.readAsText(file, 'windows-1252');
+});
 
 function renderImportInfo(){
   const el = document.getElementById('lastImportInfo');
