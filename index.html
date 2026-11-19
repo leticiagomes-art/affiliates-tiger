@@ -2547,6 +2547,7 @@ async function processDigistoreImport(texto, filename){
     const diasBG = Object.keys(vendasPorProdutoDia).filter(p => !isDigi_(p)).flatMap(p => Object.keys(vendasPorProdutoDia[p])).sort();
     const desde = diasBG[0] || '0000';
     const num = s => parseFloat(String(s || '').replace(/^=/, '').replace(/"/g, '').replace(',', '.')) || 0;
+    const agora = new Date(), hojeLocal = `${agora.getFullYear()}-${String(agora.getMonth()+1).padStart(2,'0')}-${String(agora.getDate()).padStart(2,'0')}`;
     const porProd = {}, valor = {}, vistos = new Set();
     let lidos = 0, fora = 0, minDia = null, maxDia = null;
     linhas.slice(1).forEach(l => {
@@ -2555,6 +2556,7 @@ async function processDigistoreImport(texto, filename){
       if(!m) return;
       const dia = `${m[3]}-${m[1]}-${m[2]}`;
       if(dia < desde){ fora++; return; }
+      if(dia >= hojeLocal) return; // o dia de hoje ainda está incompleto — entra no import de amanhã, junto com a BuyGoods
       if(C.status >= 0 && /cancel|abort|chargeback/i.test(l[C.status])) return;
       const k = l[C.id] + '|' + l[C.prod];
       if(vistos.has(k)) return; vistos.add(k);
@@ -2571,8 +2573,10 @@ async function processDigistoreImport(texto, filename){
     if(!lidos){ alert(`Nenhuma venda da Digistore a partir de ${desde} nesse arquivo.`); return; }
     // o período do arquivo é dele: zera as linhas Digistore nesses dias e regrava (reimportar não duplica)
     const tocados = new Set(Object.keys(porProd).concat(Object.keys(valor)));
-    Object.keys(vendasPorProdutoDia).filter(isDigi_).forEach(p => Object.keys(vendasPorProdutoDia[p]).forEach(d => { if(d >= minDia && d <= maxDia){ delete vendasPorProdutoDia[p][d]; tocados.add(p); } }));
-    Object.keys(vendasValorPorProdutoDia).filter(isDigi_).forEach(p => Object.keys(vendasValorPorProdutoDia[p]).forEach(d => { if(d >= minDia && d <= maxDia){ delete vendasValorPorProdutoDia[p][d]; tocados.add(p); } }));
+    // (e tira qualquer dia de hoje/futuro que tenha ficado de import anterior)
+    const sai = d => (d >= minDia && d <= maxDia) || d >= hojeLocal;
+    Object.keys(vendasPorProdutoDia).filter(isDigi_).forEach(p => Object.keys(vendasPorProdutoDia[p]).forEach(d => { if(sai(d)){ delete vendasPorProdutoDia[p][d]; tocados.add(p); } }));
+    Object.keys(vendasValorPorProdutoDia).filter(isDigi_).forEach(p => Object.keys(vendasValorPorProdutoDia[p]).forEach(d => { if(sai(d)){ delete vendasValorPorProdutoDia[p][d]; tocados.add(p); } }));
     Object.keys(porProd).forEach(p => { vendasPorProdutoDia[p] = Object.assign(vendasPorProdutoDia[p] || {}, porProd[p]); });
     Object.keys(valor).forEach(p => { vendasValorPorProdutoDia[p] = Object.assign(vendasValorPorProdutoDia[p] || {}, valor[p]); });
     tocados.forEach(p => { if(!vendasPorProdutoDia[p]) vendasPorProdutoDia[p] = {}; if(!vendasValorPorProdutoDia[p]) vendasValorPorProdutoDia[p] = {}; });
