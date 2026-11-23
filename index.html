@@ -2517,7 +2517,9 @@ function produtoDigi_(nome, grupo){
   let base = String(grupo || '').trim();
   if(!base){
     const partes = String(nome).split(' - ').map(s => s.trim());
-    base = partes.length >= 3 ? partes[1] : String(nome).replace(/\d.*$/, '').trim();
+    // "MAIN 3 - Booster XT - 6 bottles" -> "Booster XT"; "M3-06-BAKS06FT0FN01DGSOUSA" / "BAKINGSLIM06FT…" -> letras do código
+    base = partes.length >= 3 ? partes[1] : String(nome).replace(/^(M|UP|DW|DOWN)\d*-\d+-/i, '').replace(/\d.*$/, '').trim();
+    base = ({BAKS:'BakingSlim', SOHP:'SodaHorsePeak'})[base.toUpperCase()] || base;
   }
   // usa o mesmo nome do produto da BuyGoods quando existe (ex.: "Booster XT" -> "BoosterXT", "BAKINGSLIM" -> "BakingSlim")
   const n = s => String(s).toLowerCase().replace(/[^a-z0-9]/g, '');
