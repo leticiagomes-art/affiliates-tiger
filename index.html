@@ -2492,6 +2492,7 @@ async function importarBuyGoods_(arquivos){
 // produtos dele, e não pode apagar as vendas da Digistore (e vice-versa). Mesma regra de contagem: só o pedido
 // frontal (MAIN… / código com "FT") conta venda; upsell/downsell só somam no bruto.
 const DIGI_SUF = ' · Digistore';
+const DIGI_INICIO = '2026-11-01'; // começamos a vender na Digistore em nov/2026; antes disso é histórico de outra operação
 function isDigi_(p){ return String(p).endsWith(DIGI_SUF); }
 function lerCsvDigi_(txt){
   const linhas = [];
@@ -2518,7 +2519,7 @@ function produtoDigi_(nome, grupo){
   if(!base){
     const partes = String(nome).split(' - ').map(s => s.trim());
     // "MAIN 3 - Booster XT - 6 bottles" -> "Booster XT"; "M3-06-BAKS06FT0FN01DGSOUSA" / "BAKINGSLIM06FT…" -> letras do código
-    base = partes.length >= 3 ? partes[1] : String(nome).replace(/^(M|UP|DW|DOWN)\d*-\d+-/i, '').replace(/\d.*$/, '').trim();
+    base = partes.length >= 2 && /^(main|up|down|dw)\b/i.test(partes[0]) ? partes[1] : String(nome).replace(/^(M|UP|DW|DOWN)\d*-\d+-/i, '').replace(/\d.*$/, '').trim();
     base = ({BAKS:'BakingSlim', SOHP:'SodaHorsePeak'})[base.toUpperCase()] || base;
   }
   // usa o mesmo nome do produto da BuyGoods quando existe (ex.: "Booster XT" -> "BoosterXT", "BAKINGSLIM" -> "BakingSlim")
@@ -2542,12 +2543,18 @@ async function processDigistoreImport(texto, filename){
     const linhas = lerCsvDigi_(texto);
     if(linhas.length < 2){ alert('Arquivo vazio.'); return; }
     const h = linhas[0].map(s => s.trim()), col = n => h.indexOf(n);
-    const C = {data: col('Purchase initiated at'), id: col('Order ID'), valor: col('First payment'), status: col('Billing status'),
-      ult: col('Last transaction'), prod: col('Product name'), grupo: col('Product group')};
-    if(C.data < 0 || C.id < 0 || C.valor < 0 || C.prod < 0){ alert('Não parece o export da Digistore (faltam as colunas "Purchase initiated at", "Order ID", "First payment" ou "Product name").'); return; }
+    // Dois formatos aceitos: o export de pedidos (uma linha por pedido, "Purchase initiated at"/"First payment") e o
+    // export de transações (uma linha por payment/refund/chargeback, "Date"/"Transaction type"/"Gross amount").
+    const tx = col('Transaction type') >= 0;
+    const C = tx
+      ? {data: col('Date'), id: col('Transaction ID'), tipo: col('Transaction type'), valor: col('Gross amount'), status: -1, ult: -1, prod: col('Product name'), grupo: col('Product group')}
+      : {data: col('Purchase initiated at'), id: col('Order ID'), valor: col('First payment'), status: col('Billing status'),
+         ult: col('Last transaction'), prod: col('Product name'), grupo: col('Product group')};
+    if(C.data < 0 || C.id < 0 || C.valor < 0 || C.prod < 0){ alert('Não parece o export da Digistore (faltam as colunas de data, Order/Transaction ID, valor ou "Product name").'); return; }
     // só entra a partir do primeiro dia que o painel já tem da BuyGoods (o export traz histórico antigo de outra operação)
     const diasBG = Object.keys(vendasPorProdutoDia).filter(p => !isDigi_(p)).flatMap(p => Object.keys(vendasPorProdutoDia[p])).sort();
-    const desde = diasBG[0] || '0000';
+    // e nunca antes de DIGI_INICIO: o export de transações traz vendas soltas da operação antiga (BoosterXT, NervoLyn…)
+    const desde = [diasBG[0] || '0000', DIGI_INICIO].sort()[1];
     const num = s => parseFloat(String(s || '').replace(/^=/, '').replace(/"/g, '').replace(',', '.')) || 0;
     const agora = new Date(), hojeLocal = `${agora.getFullYear()}-${String(agora.getMonth()+1).padStart(2,'0')}-${String(agora.getDate()).padStart(2,'0')}`;
     const porProd = {}, valor = {}, vistos = new Set();
@@ -2560,23 +2567,28 @@ async function processDigistoreImport(texto, filename){
       if(dia < desde){ fora++; return; }
       if(dia >= hojeLocal) return; // o dia de hoje ainda está incompleto — entra no import de amanhã, junto com a BuyGoods
       if(C.status >= 0 && /cancel|abort|chargeback/i.test(l[C.status])) return;
-      const k = l[C.id] + '|' + l[C.prod];
+      // transações: só payment, refund e chargeback contam ("chargeback alert"/"refund denial" não mexem em valor)
+      const tipo = tx ? String(l[C.tipo]).trim().toLowerCase() : 'payment';
+      if(!['payment', 'refund', 'chargeback'].includes(tipo)) return;
+      const k = tx ? l[C.id] : l[C.id] + '|' + l[C.prod];
       if(vistos.has(k)) return; vistos.add(k);
-      lidos++;
+      if(tipo === 'payment') lidos++;
       if(!minDia || dia < minDia) minDia = dia;
       if(!maxDia || dia > maxDia) maxDia = dia;
       const p = produtoDigi_(l[C.prod], C.grupo >= 0 ? l[C.grupo] : '');
-      if(frontalDigi_(l[C.prod])){ (porProd[p] = porProd[p] || {})[dia] = ((porProd[p] || {})[dia] || 0) + 1; }
       const v = ((valor[p] = valor[p] || {})[dia] = valor[p][dia] || {gross:0, refund:0, chargeback:0, shipping:0, taxes:0});
-      const g = num(l[C.valor]);
+      const g = Math.abs(num(l[C.valor]));
+      if(tipo === 'refund'){ v.refund = Math.round((v.refund + g) * 100) / 100; return; } // no export de transações o reembolso entra no dia em que aconteceu
+      if(tipo === 'chargeback'){ v.chargeback = Math.round((v.chargeback + g) * 100) / 100; return; }
+      if(frontalDigi_(l[C.prod])){ (porProd[p] = porProd[p] || {})[dia] = ((porProd[p] || {})[dia] || 0) + 1; }
       v.gross = Math.round((v.gross + g) * 100) / 100;
-      if(C.ult >= 0 && /refund/i.test(l[C.ult])) v.refund = Math.round((v.refund + g) * 100) / 100; // reembolso conta no dia da compra (o export não traz a data do reembolso)
+      if(C.ult >= 0 && /refund/i.test(l[C.ult])) v.refund = Math.round((v.refund + g) * 100) / 100; // export de pedidos: reembolso conta no dia da compra (não traz a data do reembolso)
     });
     if(!lidos){ alert(`Nenhuma venda da Digistore a partir de ${desde} nesse arquivo.`); return; }
     // o período do arquivo é dele: zera as linhas Digistore nesses dias e regrava (reimportar não duplica)
     const tocados = new Set(Object.keys(porProd).concat(Object.keys(valor)));
     // (e tira qualquer dia de hoje/futuro que tenha ficado de import anterior)
-    const sai = d => (d >= minDia && d <= maxDia) || d >= hojeLocal;
+    const sai = d => (d >= minDia && d <= maxDia) || d >= hojeLocal || d < DIGI_INICIO;
     Object.keys(vendasPorProdutoDia).filter(isDigi_).forEach(p => Object.keys(vendasPorProdutoDia[p]).forEach(d => { if(sai(d)){ delete vendasPorProdutoDia[p][d]; tocados.add(p); } }));
     Object.keys(vendasValorPorProdutoDia).filter(isDigi_).forEach(p => Object.keys(vendasValorPorProdutoDia[p]).forEach(d => { if(sai(d)){ delete vendasValorPorProdutoDia[p][d]; tocados.add(p); } }));
     Object.keys(porProd).forEach(p => { vendasPorProdutoDia[p] = Object.assign(vendasPorProdutoDia[p] || {}, porProd[p]); });
@@ -2742,7 +2754,8 @@ function vendasDiaAllDays_(){
   return Array.from(dias).sort();
 }
 function vendasDiaProdutos_(){
-  return Object.keys(vendasPorProdutoDia).sort((a,b) => {
+  // linha Digistore sem nenhum dia (ex.: limpa por estar antes de DIGI_INICIO) não aparece
+  return Object.keys(vendasPorProdutoDia).filter(p => !isDigi_(p) || Object.keys(vendasPorProdutoDia[p]).length).sort((a,b) => {
     const totalA = Object.values(vendasPorProdutoDia[a]).reduce((s,v)=>s+(v||0),0);
     const totalB = Object.values(vendasPorProdutoDia[b]).reduce((s,v)=>s+(v||0),0);
     return totalB - totalA;
